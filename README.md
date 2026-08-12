@@ -21,10 +21,10 @@
 ## 界面预览
 
 <!-- GUI 图片 1：设置页面。上传图片后，将下面一行替换为实际图片链接并取消注释。 -->
-<img width="679" height="790" alt="QQ 好友等级过滤设置页面" src="https://github.com/user-attachments/assets/fb0d00b5-786a-4283-883e-2e7f504c7ddd" />
+<img width="679" height="790" alt="QQ 好友等级过滤设置页面" src="https://github.com/user-attachments/assets/3a13f2e4-6d8c-42e2-80f7-36741114d5a0" />
 
 <!-- GUI 图片 2：已处理记录窗口。上传图片后，将下面一行替换为实际图片链接并取消注释。 -->
-<img width="795" height="814" alt="QQ 好友等级过滤处理记录" src="https://github.com/user-attachments/assets/1a1edec5-3419-49a5-b651-a04c8765b0c3" />
+<img width="795" height="814" alt="QQ 好友等级过滤处理记录" src="https://github.com/user-attachments/assets/faa20716-6beb-424f-8eea-b4d1deefb00d" />
 
 ## 工作方式
 
