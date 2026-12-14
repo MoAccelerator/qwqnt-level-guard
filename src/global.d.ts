@@ -50,26 +50,41 @@ interface FriendLevelGuardConfig {
   debug: boolean;
 }
 
+interface FriendLevelGuardStatus {
+  implementation: 'native' | 'ipc';
+  enabled: boolean;
+  debug: boolean;
+  nativeConnected: boolean;
+  nativeListenerAttached: boolean;
+  ipcListenerAttached: boolean;
+  activeWindowCount: number;
+  source: string;
+  lastError: string;
+}
+
+interface FriendLevelGuardHistoryRecord {
+  id: string;
+  qq: string;
+  uid: string;
+  nickname: string;
+  avatarUrl: string;
+  level: number | null;
+  source: 'normal' | 'filtered';
+  requestTime: string;
+  handledTime: string;
+  replyMessage: string;
+  replyStatus: 'success' | 'failed' | 'disabled' | 'empty';
+  rejectStatus: 'success';
+  blockStatus: 'success' | 'disabled';
+}
+
 interface Window {
   friendLevelGuard: {
     getConfig: () => Promise<FriendLevelGuardConfig>;
     saveConfig: (update: Partial<FriendLevelGuardConfig>) => Promise<FriendLevelGuardConfig>;
     reloadConfig: () => Promise<FriendLevelGuardConfig>;
-    getHistory: () => Promise<Array<{
-      id: string;
-      qq: string;
-      uid: string;
-      nickname: string;
-      avatarUrl: string;
-      level: number | null;
-      source: 'normal' | 'filtered';
-      requestTime: string;
-      handledTime: string;
-      replyMessage: string;
-      replyStatus: 'success' | 'failed' | 'disabled' | 'empty';
-      rejectStatus: 'success';
-      blockStatus: 'success' | 'disabled';
-    }>>;
-    onConfigChanged: (callback: (config: FriendLevelGuardConfig) => void) => void;
+    getHistory: () => Promise<FriendLevelGuardHistoryRecord[]>;
+    getStatus: () => Promise<FriendLevelGuardStatus>;
+    onConfigChanged: (callback: (config: FriendLevelGuardConfig) => void) => () => void;
   };
 }

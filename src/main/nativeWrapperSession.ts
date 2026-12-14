@@ -8,15 +8,15 @@ export interface NativeWrapperService {
 }
 
 export interface NativeWrapperSession {
-  getBuddyService: () => NativeWrapperService;
-  getProfileService: () => NativeWrapperService;
-  getMsgService: () => NativeWrapperService;
-  getMSFService: () => NativeWrapperService;
-  getUixConvertService: () => NativeWrapperService;
+  getBuddyService: () => NativeWrapperService | undefined;
+  getProfileService: () => NativeWrapperService | undefined;
+  getMsgService: () => NativeWrapperService | undefined;
+  getMSFService: () => NativeWrapperService | undefined;
+  getUixConvertService: () => NativeWrapperService | undefined;
 }
 
-type NativeLogLevel = 'INFO' | 'WARN';
-type NativeLogger = (level: NativeLogLevel, message: string, detail?: unknown) => void;
+export type NativeLogLevel = 'DEBUG' | 'INFO' | 'WARN';
+export type NativeLogger = (level: NativeLogLevel, message: string, detail?: unknown) => void;
 
 interface WrapperApi {
   NodeIQQNTWrapperSession: {
@@ -24,29 +24,81 @@ interface WrapperApi {
   };
 }
 
+interface GlobalWithStarWand {
+  starWand?: {
+    Wrapper?: unknown;
+  };
+}
+
 const runtimeRequire = createRequire(import.meta.url);
 const SESSION_ID = 'nt_1';
-const RETRY_INTERVAL_MS = 500;
+const RETRY_INTERVAL_MS = 250;
+const FALLBACK_DLOPEN_GRACE_MS = 3_000;
+const MODULE_LOADED_AT = Date.now();
+const DLOPEN_OBSERVER_FLAG = Symbol.for('qwqnt-level-guard.passiveDlopenObserver');
 
 let cachedSession: NativeWrapperSession | undefined;
 let cachedSource = '';
 let lastAttemptAt = 0;
 let lastErrorKey = '';
 let connectedReported = false;
+let capturedWrapperModule: { exports?: unknown } | undefined;
+let capturedWrapperSource = '';
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+function asObjectLike(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && (typeof value === 'object' || typeof value === 'function')
+    ? value as Record<string, unknown>
+    : undefined;
 }
 
 function normalizeWrapperExports(value: unknown): WrapperApi | undefined {
-  const record = asRecord(value);
-  const directFactory = asRecord(record?.NodeIQQNTWrapperSession);
+  const record = asObjectLike(value);
+  const directFactory = asObjectLike(record?.NodeIQQNTWrapperSession);
   if (typeof directFactory?.getNTWrapperSession === 'function') return record as unknown as WrapperApi;
 
-  const defaultExport = asRecord(record?.default);
-  const defaultFactory = asRecord(defaultExport?.NodeIQQNTWrapperSession);
+  const defaultExport = asObjectLike(record?.default);
+  const defaultFactory = asObjectLike(defaultExport?.NodeIQQNTWrapperSession);
   if (typeof defaultFactory?.getNTWrapperSession === 'function') return defaultExport as unknown as WrapperApi;
   return undefined;
+}
+
+function installPassiveDlopenObserver(): void {
+  const processRecord = process as NodeJS.Process & { [DLOPEN_OBSERVER_FLAG]?: boolean };
+  if (processRecord[DLOPEN_OBSERVER_FLAG]) return;
+  const originalDlopen = process.dlopen;
+  if (typeof originalDlopen !== 'function') return;
+
+  processRecord[DLOPEN_OBSERVER_FLAG] = true;
+  process.dlopen = function passiveWrapperDlopenObserver(
+    this: NodeJS.Process,
+    ...args: Parameters<typeof process.dlopen>
+  ): void {
+    const result = Reflect.apply(originalDlopen, this, args);
+    try {
+      const [moduleRecord, filename] = args;
+      if (typeof filename === 'string' && filename.toLowerCase().endsWith('wrapper.node')) {
+        capturedWrapperModule = asObjectLike(moduleRecord);
+        capturedWrapperSource = filename;
+      }
+    } catch {
+      // 只读观察不能影响宿主 dlopen。
+    }
+    return result;
+  } as typeof process.dlopen;
+}
+
+installPassiveDlopenObserver();
+
+function findStarWandWrapper(): { wrapper: WrapperApi; source: string } | undefined {
+  const starWandWrapper = (globalThis as typeof globalThis & GlobalWithStarWand).starWand?.Wrapper;
+  const wrapper = normalizeWrapperExports(starWandWrapper);
+  return wrapper ? { wrapper, source: 'globalThis.starWand.Wrapper' } : undefined;
+}
+
+function findCapturedWrapper(): { wrapper: WrapperApi; source: string } | undefined {
+  if (!capturedWrapperModule) return undefined;
+  const wrapper = normalizeWrapperExports(capturedWrapperModule.exports);
+  return wrapper ? { wrapper, source: capturedWrapperSource || 'dlopen(wrapper.node)' } : undefined;
 }
 
 function findLoadedWrapper(): { wrapper: WrapperApi; source: string } | undefined {
@@ -66,11 +118,31 @@ function loadBundledWrapper(): { wrapper: WrapperApi; source: string } {
   return { wrapper, source: wrapperPath };
 }
 
+function locateWrapper(): { wrapper: WrapperApi; source: string } | undefined {
+  const existing = findStarWandWrapper() ?? findCapturedWrapper() ?? findLoadedWrapper();
+  if (existing) return existing;
+  // 宽限期内等待 QQ 主进程及 StarWand 自行加载 wrapper.node，避免抢先 dlopen 破坏共存。
+  if (Date.now() - MODULE_LOADED_AT < FALLBACK_DLOPEN_GRACE_MS) return undefined;
+  return loadBundledWrapper();
+}
+
 function report(logger: NativeLogger | undefined, level: NativeLogLevel, message: string, detail?: unknown): void {
   try {
     logger?.(level, message, detail);
   } catch {
     // 日志不能影响 Native Session 建立。
+  }
+}
+
+export function resetNativeWrapperSession(reason?: string, logger?: NativeLogger): void {
+  const hadSession = Boolean(cachedSession);
+  cachedSession = undefined;
+  cachedSource = '';
+  lastAttemptAt = 0;
+  lastErrorKey = '';
+  connectedReported = false;
+  if (reason && hadSession) {
+    report(logger, 'INFO', `已重置内置 Native Session：${reason}`);
   }
 }
 
@@ -81,11 +153,33 @@ export function getNativeWrapperSession(logger?: NativeLogger): NativeWrapperSes
   lastAttemptAt = now;
 
   try {
-    const located = findLoadedWrapper() ?? loadBundledWrapper();
-    const session = located.wrapper.NodeIQQNTWrapperSession.getNTWrapperSession(SESSION_ID);
-    const sessionRecord = asRecord(session);
+    const located = locateWrapper();
+    if (!located) {
+      if (lastErrorKey !== 'waiting:wrapper') {
+        lastErrorKey = 'waiting:wrapper';
+        report(logger, 'DEBUG', '等待 QQ 主进程加载 wrapper.node');
+      }
+      return undefined;
+    }
+
+    const sessionFactory = located.wrapper.NodeIQQNTWrapperSession;
+    const session = sessionFactory.getNTWrapperSession.call(sessionFactory, SESSION_ID);
+    const sessionRecord = asObjectLike(session);
     if (!sessionRecord || typeof sessionRecord.getBuddyService !== 'function') {
-      throw new Error(`QQ Native Session ${SESSION_ID} 尚未就绪`);
+      if (lastErrorKey !== 'waiting:session') {
+        lastErrorKey = 'waiting:session';
+        report(logger, 'DEBUG', `QQ Native Session ${SESSION_ID} 尚未创建，稍后重试`);
+      }
+      return undefined;
+    }
+
+    const buddyService = asObjectLike(sessionRecord.getBuddyService.call(sessionRecord));
+    if (!buddyService || typeof buddyService.addKernelBuddyListener !== 'function') {
+      if (lastErrorKey !== 'waiting:buddyService') {
+        lastErrorKey = 'waiting:buddyService';
+        report(logger, 'DEBUG', `QQ Native Session ${SESSION_ID} 的 BuddyService 尚未就绪，稍后重试`);
+      }
+      return undefined;
     }
 
     cachedSession = sessionRecord as unknown as NativeWrapperSession;
@@ -106,7 +200,12 @@ export function getNativeWrapperSession(logger?: NativeLogger): NativeWrapperSes
   }
 }
 
-export function getNativeWrapperSessionStatus(): Record<string, unknown> {
+export function getNativeWrapperSessionStatus(): {
+  connected: boolean;
+  sessionId: string;
+  source: string;
+  lastError: string;
+} {
   return {
     connected: Boolean(cachedSession),
     sessionId: SESSION_ID,
